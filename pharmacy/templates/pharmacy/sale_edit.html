@@ -1,0 +1,108 @@
+{% extends 'pharmacy/base.html' %}
+
+{% block content %}
+<div class="container mt-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h2>Edit Sale #{{ sale.id }}</h2>
+            <p class="text-muted mb-0">Change returned items or add their replacements. Inventory will be adjusted when saved.</p>
+        </div>
+        <a href="{% url 'pharmacy:sale_detail' sale.id %}" class="btn btn-secondary">Cancel</a>
+    </div>
+
+    <form method="post">
+        {% csrf_token %}
+        <div class="card">
+            <div class="card-body">
+                <div id="sale-items">
+                    {% for item in items %}
+                    <div class="row g-2 align-items-end sale-item-row mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label">Product</label>
+                            <select class="form-select" name="medicine_id" required>
+                                {% for medicine in medicines %}
+                                <option value="{{ medicine.id }}" {% if medicine.id == item.medicine_id %}selected{% endif %}>
+                                    {{ medicine.name }}
+                                </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-2">
+                            <label class="form-label">Quantity</label>
+                            <input class="form-control" type="number" name="quantity" min="1" value="{{ item.quantity }}" required>
+                        </div>
+                        <div class="col-md-2">
+                            <label class="form-label">Unit</label>
+                            <select class="form-select" name="unit_type">
+                                <option value="BOX" {% if item.unit_type == 'BOX' %}selected{% endif %}>Box</option>
+                                <option value="STRIP" {% if item.unit_type == 'STRIP' %}selected{% endif %}>Strip</option>
+                            </select>
+                        </div>
+                        <div class="col-md-2">
+                            <button type="button" class="btn btn-outline-danger w-100 remove-sale-item">Remove</button>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+                <button type="button" id="add-sale-item" class="btn btn-outline-primary">
+                    <i class="fas fa-plus"></i> Add replacement item
+                </button>
+            </div>
+            <div class="card-footer d-flex flex-wrap justify-content-between align-items-end gap-3">
+                <div>
+                    <label class="form-label" for="cash-given">Cash received for updated sale</label>
+                    <input class="form-control" id="cash-given" type="number" name="cash_given" min="0" step="0.01"
+                           value="{{ sale.cash_given }}" required>
+                    <small class="text-muted">Enter the amount received after the exchange/refund.</small>
+                </div>
+                <button type="submit" class="btn btn-success">
+                    <i class="fas fa-save"></i> Save sale changes
+                </button>
+            </div>
+        </div>
+    </form>
+</div>
+
+<template id="sale-item-template">
+    <div class="row g-2 align-items-end sale-item-row mb-3">
+        <div class="col-md-6">
+            <label class="form-label">Product</label>
+            <select class="form-select" name="medicine_id" required>
+                <option value="">Choose a product</option>
+                {% for medicine in medicines %}
+                <option value="{{ medicine.id }}">{{ medicine.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Quantity</label>
+            <input class="form-control" type="number" name="quantity" min="1" value="1" required>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Unit</label>
+            <select class="form-select" name="unit_type">
+                <option value="BOX">Box</option>
+                <option value="STRIP">Strip</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <button type="button" class="btn btn-outline-danger w-100 remove-sale-item">Remove</button>
+        </div>
+    </div>
+</template>
+
+<script>
+    const saleItems = document.getElementById('sale-items');
+    const itemTemplate = document.getElementById('sale-item-template');
+
+    document.getElementById('add-sale-item').addEventListener('click', function () {
+        saleItems.appendChild(itemTemplate.content.cloneNode(true));
+    });
+
+    saleItems.addEventListener('click', function (event) {
+        if (event.target.classList.contains('remove-sale-item')) {
+            event.target.closest('.sale-item-row').remove();
+        }
+    });
+</script>
+{% endblock %}

@@ -93,7 +93,7 @@ from .mixins import RoleRequiredMixin
 import csv
 from datetime import datetime, timedelta
 from django.core.exceptions import ValidationError
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import statistics
 import json
 
@@ -1000,10 +1000,169 @@ def sale_detail(request, sale_id):
     
     context = {
         'sale': sale,
-        'items': sale.items.all(),
+        'items': sale.items.select_related('medicine').all(),
         'total': sale.total_amount,
     }
     return render(request, 'pharmacy/sale_detail.html', context)
+
+
+@login_required
+def sale_edit(request, sale_id):
+    sale = get_object_or_404(Sale, id=sale_id, is_completed=True)
+    existing_medicine_ids = set(sale.items.values_list('medicine_id', flat=True))
+    if request.method == 'GET':
+        return render(request, 'pharmacy/sale_edit.html', {
+            'sale': sale,
+            'items': sale.items.select_related('medicine').all(),
+            'medicines': Medicine.objects.filter(
+                Q(is_active=True) | Q(id__in=existing_medicine_ids)
+            ).order_by('name'),
+        })
+
+    medicine_ids = request.POST.getlist('medicine_id')
+    quantities = request.POST.getlist('quantity')
+    unit_types = request.POST.getlist('unit_type')
+    if not medicine_ids or len(medicine_ids) != len(quantities) or len(medicine_ids) != len(unit_types):
+        messages.error(request, 'Add at least one valid sale item.')
+        return redirect('pharmacy:sale_edit', sale_id=sale.id)
+
+    requested_items = []
+    try:
+        for medicine_id, quantity, unit_type in zip(medicine_ids, quantities, unit_types):
+            if not medicine_id:
+                continue
+            quantity = int(quantity)
+            unit_type = unit_type.upper()
+            if quantity < 1:
+                raise ValidationError('Quantity must be at least 1.')
+            if unit_type not in ('BOX', 'STRIP'):
+                raise ValidationError('Invalid sale unit.')
+            medicine = Medicine.objects.get(pk=int(medicine_id))
+            if not medicine.is_active and medicine.id not in existing_medicine_ids:
+                raise ValidationError(f'{medicine.name} is inactive and cannot be added to a sale.')
+            if unit_type == 'STRIP' and not medicine.can_sell_strips:
+                raise ValidationError(f'{medicine.name} cannot be sold by strip.')
+            requested_items.append((medicine, quantity, unit_type))
+
+        if not requested_items:
+            raise ValidationError('Add at least one item. To complete an exchange, add the replacement item.')
+
+        with transaction.atomic():
+            locked_sale = Sale.objects.select_for_update().get(pk=sale.pk, is_completed=True)
+            old_items = list(
+                SaleItem.objects.select_for_update()
+                .filter(sale=locked_sale)
+                .select_related('medicine')
+            )
+            previous_items_total = sum(
+                (Decimal(item.price) * item.quantity for item in old_items),
+                Decimal('0.00'),
+            )
+            previous_prices = {}
+            for item in old_items:
+                previous_prices.setdefault((item.medicine_id, item.unit_type), []).append(item.price)
+            discount_factor = (
+                locked_sale.total_amount / previous_items_total
+                if previous_items_total else Decimal('1')
+            )
+
+            for item in old_items:
+                stock_entry, _ = StockEntry.objects.select_for_update().get_or_create(
+                    medicine=item.medicine,
+                    expiration_date=item.expiry_date,
+                    defaults={'quantity': 0},
+                )
+                if item.unit_type == 'STRIP':
+                    if stock_entry.strips_remaining is None:
+                        stock_entry.strips_remaining = stock_entry.quantity * item.medicine.strips_per_box
+                    stock_entry.strips_remaining += item.quantity
+                    stock_entry.quantity = stock_entry.strips_remaining // item.medicine.strips_per_box
+                else:
+                    stock_entry.quantity += item.quantity
+                    if stock_entry.strips_remaining is not None:
+                        stock_entry.strips_remaining += item.quantity * item.medicine.strips_per_box
+                stock_entry.save()
+                item.medicine.update_stock()
+            SaleItem.objects.filter(sale=locked_sale).delete()
+
+            replacement_total = Decimal('0.00')
+            today = timezone.localdate()
+            for medicine, quantity, unit_type in requested_items:
+                previous_prices_for_item = previous_prices.get((medicine.id, unit_type), [])
+                if previous_prices_for_item:
+                    unit_price = previous_prices_for_item.pop(0)
+                else:
+                    unit_price = medicine.get_strip_price() if unit_type == 'STRIP' else medicine.price
+                    minimum_price = medicine.purchase_price * Decimal('1.10')
+                    if unit_type == 'STRIP':
+                        minimum_price /= medicine.strips_per_box
+                    customer = locked_sale.customer
+                    if customer and customer.customer_type == 'FAMILY':
+                        unit_price = minimum_price
+                    elif customer:
+                        unit_price = max(
+                            unit_price * (Decimal('1') - customer.discount_percentage / Decimal('100')),
+                            minimum_price,
+                        )
+
+                unit_price = (unit_price * discount_factor).quantize(Decimal('0.01'))
+                remaining = quantity
+                entries = StockEntry.objects.select_for_update().filter(
+                    medicine=medicine,
+                    expiration_date__gte=today,
+                ).order_by('expiration_date', 'created_at')
+                for stock_entry in entries:
+                    if unit_type == 'STRIP':
+                        if stock_entry.strips_remaining is None:
+                            stock_entry.strips_remaining = stock_entry.quantity * medicine.strips_per_box
+                        available = stock_entry.strips_remaining
+                        taken = min(remaining, available)
+                        if taken:
+                            stock_entry.strips_remaining -= taken
+                            stock_entry.quantity = stock_entry.strips_remaining // medicine.strips_per_box
+                    else:
+                        available = stock_entry.quantity
+                        taken = min(remaining, available)
+                        if taken:
+                            stock_entry.quantity -= taken
+                            if stock_entry.strips_remaining is not None:
+                                stock_entry.strips_remaining -= taken * medicine.strips_per_box
+
+                    if taken:
+                        stock_entry.save()
+                        SaleItem.objects.create(
+                            sale=locked_sale,
+                            medicine=medicine,
+                            quantity=taken,
+                            unit_type=unit_type,
+                            price=unit_price,
+                            expiry_date=stock_entry.expiration_date,
+                        )
+                        remaining -= taken
+                    if remaining == 0:
+                        break
+                if remaining:
+                    raise ValidationError(f'Not enough stock for {medicine.name}.')
+                medicine.update_stock()
+                replacement_total += unit_price * quantity
+
+            replacement_total = replacement_total.quantize(Decimal('0.01'))
+            cash_given = Decimal(request.POST.get('cash_given') or '0').quantize(Decimal('0.01'))
+            if cash_given < replacement_total:
+                raise ValidationError('Cash received must cover the updated sale total.')
+            locked_sale.total_amount = replacement_total
+            locked_sale.cash_given = cash_given
+            locked_sale.change_return = cash_given - replacement_total
+            locked_sale.save(update_fields=['total_amount', 'cash_given', 'change_return'])
+
+        messages.success(request, f'Sale #{sale.id} updated and stock adjusted.')
+        return redirect('pharmacy:sale_detail', sale_id=sale.id)
+    except (Medicine.DoesNotExist, ValueError, TypeError, InvalidOperation, ValidationError) as error:
+        messages.error(request, str(error) or 'Could not update this sale.')
+    except Sale.DoesNotExist:
+        messages.error(request, 'This sale is no longer available for editing.')
+    return redirect('pharmacy:sale_edit', sale_id=sale.id)
+
 
 @login_required
 def dashboard(request):

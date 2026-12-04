@@ -312,13 +312,7 @@ class SaleItem(models.Model):
 
     @property
     def discounted_price(self):
-        """Calculate price after customer discount"""
-        if self.sale.customer:
-            if self.sale.customer.customer_type == 'FAMILY':
-                return self.medicine.purchase_price * Decimal('1.10')  # 10% profit margin for family
-            else:
-                discount = self.sale.customer.discount_percentage / 100
-                return self.price * (1 - discount)
+        """Return the unit price actually charged and stored for this sale."""
         return self.price
 
     @property

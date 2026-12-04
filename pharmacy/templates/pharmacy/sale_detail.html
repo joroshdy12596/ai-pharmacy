@@ -13,6 +13,9 @@
             <a href="{% url 'pharmacy:invoice_print_old' sale.id %}" class="btn btn-warning">
                 <i class="fas fa-file-pdf"></i> Print Invoice
             </a>
+            <a href="{% url 'pharmacy:sale_edit' sale.id %}" class="btn btn-outline-primary">
+                <i class="fas fa-edit"></i> Edit / Exchange
+            </a>
             <button onclick="window.print()" class="btn btn-primary">
                 <i class="fas fa-print"></i> Print Page
             </button>

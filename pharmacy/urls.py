@@ -36,6 +36,7 @@ urlpatterns = [
     path('pos/get_expiration_dates/', views.get_expiration_dates, name='get_expiration_dates'),
     path('sales/', views.sales_history, name='sales_history'),
     path('sales/<int:sale_id>/', views.sale_detail, name='sale_detail'),
+    path('sales/<int:sale_id>/edit/', views.sale_edit, name='sale_edit'),
     path('dashboard/', views.dashboard, name='dashboard'),
     path('stock/management/', views.StockManagementView.as_view(), name='stock_management'),
     path('stock/view/', views.stock_view, name='stock_view'),
