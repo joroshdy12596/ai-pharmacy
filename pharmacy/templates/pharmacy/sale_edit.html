@@ -14,6 +14,18 @@
         {% csrf_token %}
         <div class="card">
             <div class="card-body">
+                <div class="mb-4">
+                    <label class="form-label" for="sale-barcode">Scan replacement product barcode</label>
+                    <div class="input-group">
+                        <input class="form-control" id="sale-barcode" type="text"
+                               autocomplete="off" placeholder="Scan barcode and press Enter" autofocus>
+                        <button class="btn btn-primary" id="scan-sale-barcode" type="button">Add by barcode</button>
+                    </div>
+                    <div id="barcode-feedback" class="form-text" role="status" aria-live="polite">
+                        Scan the replacement product; repeated scans increase its quantity.
+                    </div>
+                </div>
+            </div>
                 <div id="sale-items">
                     {% for item in items %}
                     <div class="row g-2 align-items-end sale-item-row mb-3">
@@ -94,14 +106,76 @@
 <script>
     const saleItems = document.getElementById('sale-items');
     const itemTemplate = document.getElementById('sale-item-template');
+    const barcodeInput = document.getElementById('sale-barcode');
+    const barcodeFeedback = document.getElementById('barcode-feedback');
 
     document.getElementById('add-sale-item').addEventListener('click', function () {
         saleItems.appendChild(itemTemplate.content.cloneNode(true));
     });
 
     saleItems.addEventListener('click', function (event) {
-        if (event.target.classList.contains('remove-sale-item')) {
+        if (event.target.closest('.remove-sale-item')) {
             event.target.closest('.sale-item-row').remove();
+        }
+    });
+
+    async function addScannedMedicine() {
+        const barcode = barcodeInput.value.trim();
+        if (!barcode) {
+            barcodeFeedback.textContent = 'امسح الباركود أولاً.';
+            barcodeInput.focus();
+            return;
+        }
+
+        const scanButton = document.getElementById('scan-sale-barcode');
+        scanButton.disabled = true;
+        barcodeFeedback.textContent = 'جاري البحث عن الصنف...';
+        try {
+            const response = await fetch(
+                `{% url 'pharmacy:sale_barcode_lookup' %}?barcode=${encodeURIComponent(barcode)}`,
+                { headers: { 'X-Requested-With': 'XMLHttpRequest' } }
+            );
+            const medicine = await response.json();
+            if (!response.ok) {
+                throw new Error(medicine.error || 'تعذر العثور على الصنف.');
+            }
+
+            const matchingRow = Array.from(saleItems.querySelectorAll('.sale-item-row')).find(function (row) {
+                const productSelect = row.querySelector('[name="medicine_id"]');
+                const unitSelect = row.querySelector('[name="unit_type"]');
+                return productSelect.value === String(medicine.id) && unitSelect.value === 'BOX';
+            });
+
+            if (matchingRow) {
+                const quantityInput = matchingRow.querySelector('[name="quantity"]');
+                quantityInput.value = Number(quantityInput.value) + 1;
+            } else {
+                const rowFragment = itemTemplate.content.cloneNode(true);
+                const newRow = rowFragment.querySelector('.sale-item-row');
+                const productSelect = newRow.querySelector('[name="medicine_id"]');
+                const unitSelect = newRow.querySelector('[name="unit_type"]');
+                productSelect.value = medicine.id;
+                if (!medicine.can_sell_strips) {
+                    unitSelect.querySelector('option[value="STRIP"]').remove();
+                }
+                saleItems.appendChild(rowFragment);
+            }
+
+            barcodeFeedback.textContent = `تمت إضافة ${medicine.name}.`;
+            barcodeInput.value = '';
+        } catch (error) {
+            barcodeFeedback.textContent = error.message;
+        } finally {
+            scanButton.disabled = false;
+            barcodeInput.focus();
+        }
+    }
+
+    document.getElementById('scan-sale-barcode').addEventListener('click', addScannedMedicine);
+    barcodeInput.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            addScannedMedicine();
         }
     });
 </script>

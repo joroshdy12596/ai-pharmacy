@@ -37,6 +37,7 @@ urlpatterns = [
     path('sales/', views.sales_history, name='sales_history'),
     path('sales/<int:sale_id>/', views.sale_detail, name='sale_detail'),
     path('sales/<int:sale_id>/edit/', views.sale_edit, name='sale_edit'),
+    path('sales/barcode-lookup/', views.sale_barcode_lookup, name='sale_barcode_lookup'),
     path('dashboard/', views.dashboard, name='dashboard'),
     path('stock/management/', views.StockManagementView.as_view(), name='stock_management'),
     path('stock/view/', views.stock_view, name='stock_view'),

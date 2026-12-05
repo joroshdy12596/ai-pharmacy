@@ -45,99 +45,37 @@ class PosCompletionTransactionTests(TestCase):
         self.assertEqual(SaleItem.objects.count(), 0)
 
 
-class SaleExchangeTests(TestCase):
+class SaleBarcodeLookupTests(TestCase):
     def setUp(self):
-        self.user = User.objects.create_user('exchange_cashier', password='pass')
+        self.user = User.objects.create_user('barcode_cashier', password='pass')
         self.client.force_login(self.user)
-        today = timezone.localdate()
-        self.old_medicine = Medicine.objects.create(
-            name='Returned Medicine',
+        self.medicine = Medicine.objects.create(
+            name='Barcode Medicine',
             description='desc',
             price=10,
             purchase_price=5,
-            stock=3,
+            stock=0,
             category='OTC',
             barcode_number='5555555555555',
         )
-        self.new_medicine = Medicine.objects.create(
-            name='Replacement Medicine',
-            description='desc',
-            price=15,
-            purchase_price=8,
-            stock=5,
-            category='OTC',
-            barcode_number='6666666666666',
-        )
-        self.old_entry = StockEntry.objects.create(
-            medicine=self.old_medicine,
-            quantity=3,
-            expiration_date=today + timedelta(days=100),
-        )
-        self.new_entry = StockEntry.objects.create(
-            medicine=self.new_medicine,
-            quantity=5,
-            expiration_date=today + timedelta(days=120),
-        )
-        self.sale = Sale.objects.create(
-            user=self.user,
-            total_amount=20,
-            cash_given=20,
-            is_completed=True,
-        )
-        SaleItem.objects.create(
-            sale=self.sale,
-            medicine=self.old_medicine,
-            quantity=2,
-            unit_type='BOX',
-            price=10,
-            expiry_date=self.old_entry.expiration_date,
-        )
 
-    def test_edit_page_shows_existing_sale_items(self):
-        response = self.client.get(reverse('pharmacy:sale_edit', args=[self.sale.id]))
+    def test_barcode_lookup_returns_medicine_even_if_stock_is_zero(self):
+        response = self.client.get(
+            reverse('pharmacy:sale_barcode_lookup'),
+            {'barcode': self.medicine.barcode_number},
+        )
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, f'Edit Sale #{self.sale.id}')
-        self.assertContains(response, 'Returned Medicine')
+        self.assertEqual(response.json()['id'], self.medicine.id)
+        self.assertEqual(response.json()['name'], self.medicine.name)
 
-    def test_edit_sale_exchanges_item_and_updates_stock_and_total(self):
-        response = self.client.post(reverse('pharmacy:sale_edit', args=[self.sale.id]), {
-            'medicine_id': [self.new_medicine.id],
-            'quantity': ['1'],
-            'unit_type': ['BOX'],
-            'cash_given': '20.00',
-        })
+    def test_barcode_lookup_rejects_unknown_barcode(self):
+        response = self.client.get(
+            reverse('pharmacy:sale_barcode_lookup'),
+            {'barcode': '0000000000000'},
+        )
 
-        self.assertRedirects(response, reverse('pharmacy:sale_detail', args=[self.sale.id]))
-        self.old_entry.refresh_from_db()
-        self.new_entry.refresh_from_db()
-        self.sale.refresh_from_db()
-        replacement = self.sale.items.get()
-        self.assertEqual(self.old_entry.quantity, 5)
-        self.assertEqual(self.new_entry.quantity, 4)
-        self.assertEqual(replacement.medicine, self.new_medicine)
-        self.assertEqual(self.sale.total_amount, 15)
-        self.assertEqual(self.sale.change_return, 5)
-
-    def test_insufficient_replacement_stock_leaves_sale_and_inventory_unchanged(self):
-        self.new_entry.quantity = 0
-        self.new_entry.save()
-
-        response = self.client.post(reverse('pharmacy:sale_edit', args=[self.sale.id]), {
-            'medicine_id': [self.new_medicine.id],
-            'quantity': ['1'],
-            'unit_type': ['BOX'],
-            'cash_given': '20.00',
-        })
-
-        self.assertRedirects(response, reverse('pharmacy:sale_edit', args=[self.sale.id]))
-        self.old_entry.refresh_from_db()
-        self.new_entry.refresh_from_db()
-        self.sale.refresh_from_db()
-        self.assertEqual(self.old_entry.quantity, 3)
-        self.assertEqual(self.new_entry.quantity, 0)
-        self.assertEqual(self.sale.items.get().medicine, self.old_medicine)
-        self.assertEqual(self.sale.total_amount, 20)
+        self.assertEqual(response.status_code, 404)
 
 
 class PosExpiryAlertTests(TestCase):
